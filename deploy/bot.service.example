@@ -1,0 +1,14 @@
+[Unit]
+Description=Prana Pizza Telegram Bot
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/bot_vibe
+EnvironmentFile=/path/to/bot_vibe/.env
+ExecStart=/path/to/bot_vibe/.venv/bin/python -m bot.main
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
