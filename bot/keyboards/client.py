@@ -1,18 +1,29 @@
 from __future__ import annotations
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+)
 
 from bot.i18n.messages import Language, msg
 
 
-def main_menu(language: Language | str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text=msg(language, "book"), callback_data="client:book")],
-            [InlineKeyboardButton(text=msg(language, "my_bookings"), callback_data="client:my_bookings")],
-            [InlineKeyboardButton(text=msg(language, "language"), callback_data="client:language")],
-            [InlineKeyboardButton(text=msg(language, "reviews"), callback_data="client:reviews")],
-        ]
+def main_menu(language: Language | str) -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(text=msg(language, "book")),
+                KeyboardButton(text=msg(language, "my_bookings")),
+            ],
+            [
+                KeyboardButton(text=msg(language, "language")),
+                KeyboardButton(text=msg(language, "reviews")),
+            ],
+        ],
+        resize_keyboard=True,
+        input_field_placeholder="Prana Pizza Bot",
     )
 
 
@@ -27,13 +38,15 @@ def language_keyboard() -> InlineKeyboardMarkup:
 
 
 def slots_keyboard(slots, selected_ids: set[int], language: Language | str) -> InlineKeyboardMarkup:
-    rows = []
+    slot_buttons: list[InlineKeyboardButton] = []
     for slot in slots:
         slot_id = int(slot["id"])
         text = slot["slot_time"].strftime("%H:%M")
         if slot_id in selected_ids:
             text += " ✅"
-        rows.append([InlineKeyboardButton(text=text, callback_data=f"slot:toggle:{slot_id}")])
+        slot_buttons.append(InlineKeyboardButton(text=text, callback_data=f"slot:toggle:{slot_id}"))
+
+    rows = [slot_buttons[index : index + 3] for index in range(0, len(slot_buttons), 3)]
     rows.append([InlineKeyboardButton(text=msg(language, "confirm"), callback_data="slot:confirm")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

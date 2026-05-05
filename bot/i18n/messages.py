@@ -14,7 +14,7 @@ MESSAGES: dict[Language, dict[str, str]] = {
         "welcome": "Добро пожаловать! Здесь вы можете забронировать время получения пиццы",
         "book": "Забронировать",
         "my_bookings": "Мои брони",
-        "language": "Язык",
+        "language": "ru/en/sr",
         "reviews": "Отзывы",
         "confirm": "Подтвердить",
         "cancel": "Отменить",
@@ -26,7 +26,7 @@ MESSAGES: dict[Language, dict[str, str]] = {
         "welcome": "Welcome! Here you can book your pizza pickup time",
         "book": "Book",
         "my_bookings": "My bookings",
-        "language": "Language",
+        "language": "ru/en/sr",
         "reviews": "Reviews",
         "confirm": "Confirm",
         "cancel": "Cancel",
@@ -38,7 +38,7 @@ MESSAGES: dict[Language, dict[str, str]] = {
         "welcome": "Dobro došli! Ovde možete rezervisati vreme preuzimanja pizze",
         "book": "Rezerviši",
         "my_bookings": "Moje rezervacije",
-        "language": "Jezik",
+        "language": "ru/en/sr",
         "reviews": "Recenzije",
         "confirm": "Potvrdi",
         "cancel": "Otkaži",
@@ -58,6 +58,15 @@ def detect_language(telegram_language_code: str | None) -> Language:
     if code == "sr":
         return Language.SR
     return Language.RU
+
+
+def menu_texts() -> dict[str, set[str]]:
+    return {
+        "book": {messages["book"] for messages in MESSAGES.values()},
+        "my_bookings": {messages["my_bookings"] for messages in MESSAGES.values()},
+        "language": {messages["language"] for messages in MESSAGES.values()},
+        "reviews": {messages["reviews"] for messages in MESSAGES.values()},
+    }
 
 
 def msg(language: Language | str | None, key: str, **kwargs: object) -> str:

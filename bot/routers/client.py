@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-from datetime import date
-
 from aiogram import F, Router
+from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
-from aiogram.filters import Command
 
 from bot.app_context import get_config, get_pool
-from bot.i18n.messages import Language, msg
+from bot.i18n.messages import Language, menu_texts, msg
+from bot.keyboards.admin import admin_booking_keyboard
 from bot.keyboards.client import language_keyboard, main_menu, slots_keyboard, user_bookings_keyboard
 from bot.repositories.bookings import BookingRepository
 from bot.repositories.reviews import ReviewRepository
@@ -20,6 +19,7 @@ from bot.services.slots import SlotService
 from bot.states.reviews import ReviewForm
 
 router = Router()
+MENU_TEXTS = menu_texts()
 
 
 async def save_user(event) -> tuple[dict, Language]:
@@ -29,32 +29,35 @@ async def save_user(event) -> tuple[dict, Language]:
     return row, Language(row["selected_language"])
 
 
-@router.message(Command("start"))
-async def start(message: Message) -> None:
-    user, language = await save_user(message)
-    settings = SettingsRepository(get_pool())
-    welcome = await settings.get_welcome(msg(language, "welcome"))
-    await message.answer(welcome, reply_markup=main_menu(language))
+async def safe_delete_message(message: Message | None) -> None:
+    if message is None:
+        return
+    try:
+        await message.delete()
+    except Exception:
+        pass
 
 
-@router.callback_query(F.data == "client:language")
-async def choose_language(callback: CallbackQuery) -> None:
-    await save_user(callback)
-    await callback.message.answer("Выберите язык / Choose language / Izaberite jezik", reply_markup=language_keyboard())
-    await callback.answer()
+async def delete_active_screen(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    chat_id = data.get("active_screen_chat_id", message.chat.id)
+    for message_id in data.get("active_screen_message_ids", []):
+        try:
+            await message.bot.delete_message(chat_id=chat_id, message_id=message_id)
+        except Exception:
+            pass
+    await state.update_data(active_screen_message_ids=[], active_screen_chat_id=message.chat.id)
 
 
-@router.callback_query(F.data.startswith("lang:"))
-async def set_language(callback: CallbackQuery) -> None:
-    language = callback.data.split(":", 1)[1]
-    await UserRepository(get_pool()).set_language(callback.from_user.id, language)
-    await callback.message.answer(msg(language, "welcome"), reply_markup=main_menu(language))
-    await callback.answer()
+async def remember_active_screen(state: FSMContext, chat_id: int, messages: list[Message]) -> None:
+    await state.update_data(
+        active_screen_chat_id=chat_id,
+        active_screen_message_ids=[message.message_id for message in messages],
+    )
 
 
-@router.callback_query(F.data == "client:book")
-async def show_slots(callback: CallbackQuery, state: FSMContext) -> None:
-    user, language = await save_user(callback)
+async def show_slots_screen(message: Message, state: FSMContext, language: Language) -> None:
+    await delete_active_screen(message, state)
     pool = get_pool()
     settings = SettingsRepository(pool)
     slots_repo = SlotRepository(pool)
@@ -62,12 +65,123 @@ async def show_slots(callback: CallbackQuery, state: FSMContext) -> None:
     dates = await slots_repo.list_dates_with_slots()
     booking_date = SlotService.resolve_client_date(active_date, dates)
     if booking_date is None:
-        await callback.message.answer(msg(language, "booking_unavailable"), reply_markup=main_menu(language))
-        await callback.answer()
+        sent = await message.answer(msg(language, "booking_unavailable"))
+        await remember_active_screen(state, message.chat.id, [sent])
         return
+
     slots = await slots_repo.list_free_slots(booking_date)
-    await state.update_data(selected_slot_ids=[], booking_date=booking_date.isoformat(), free_slots=[dict(row) for row in slots])
-    await callback.message.answer("Выберите до 5 слотов подряд:", reply_markup=slots_keyboard(slots, set(), language))
+    await state.update_data(
+        selected_slot_ids=[],
+        booking_date=booking_date.isoformat(),
+        free_slots=[dict(row) for row in slots],
+    )
+    sent = await message.answer(
+        "Выберите до 5 слотов подряд:",
+        reply_markup=slots_keyboard(slots, set(), language),
+    )
+    await remember_active_screen(state, message.chat.id, [sent])
+
+
+async def show_my_bookings_screen(message: Message, state: FSMContext, language: Language, telegram_user_id: int) -> None:
+    await delete_active_screen(message, state)
+    rows = await BookingRepository(get_pool()).list_active_for_user(telegram_user_id)
+    sent_messages: list[Message] = []
+    if not rows:
+        sent_messages.append(await message.answer("Активных броней нет."))
+    else:
+        for row in rows:
+            times = ", ".join(item.strftime("%H:%M") for item in row["slot_times"])
+            sent_messages.append(
+                await message.answer(
+                    f"Бронь #{row['id']}\n"
+                    f"Слоты: {times}\n"
+                    f"Время получения: {row['pickup_time'].strftime('%H:%M')}",
+                    reply_markup=user_bookings_keyboard(row["id"], language),
+                )
+            )
+    await remember_active_screen(state, message.chat.id, sent_messages)
+
+
+async def show_language_screen(message: Message, state: FSMContext) -> None:
+    await delete_active_screen(message, state)
+    sent = await message.answer(
+        "Выберите язык / Choose language / Izaberite jezik",
+        reply_markup=language_keyboard(),
+    )
+    await remember_active_screen(state, message.chat.id, [sent])
+
+
+async def show_reviews_screen(message: Message, state: FSMContext, language: Language) -> None:
+    await delete_active_screen(message, state)
+    rows = await ReviewRepository(get_pool()).list_recent(10)
+    if not rows:
+        text = "Отзывов пока нет."
+    else:
+        lines = [f"{row['first_name'] or 'Клиент'}: {row['text']}" for row in rows]
+        text = "Отзывы:\n" + "\n\n".join(lines)
+    sent = await message.answer(text)
+    await remember_active_screen(state, message.chat.id, [sent])
+
+
+@router.message(Command("start"))
+async def start(message: Message, state: FSMContext) -> None:
+    user, language = await save_user(message)
+    await delete_active_screen(message, state)
+    settings = SettingsRepository(get_pool())
+    welcome = await settings.get_welcome(msg(language, "welcome"))
+    sent = await message.answer(welcome, reply_markup=main_menu(language))
+    await remember_active_screen(state, message.chat.id, [sent])
+
+
+@router.message(F.text.in_(MENU_TEXTS["book"]))
+async def book_from_reply_menu(message: Message, state: FSMContext) -> None:
+    user, language = await save_user(message)
+    await safe_delete_message(message)
+    await show_slots_screen(message, state, language)
+
+
+@router.message(F.text.in_(MENU_TEXTS["my_bookings"]))
+async def my_bookings_from_reply_menu(message: Message, state: FSMContext) -> None:
+    user, language = await save_user(message)
+    await safe_delete_message(message)
+    await show_my_bookings_screen(message, state, language, message.from_user.id)
+
+
+@router.message(F.text.in_(MENU_TEXTS["language"]))
+async def language_from_reply_menu(message: Message, state: FSMContext) -> None:
+    await save_user(message)
+    await safe_delete_message(message)
+    await show_language_screen(message, state)
+
+
+@router.message(F.text.in_(MENU_TEXTS["reviews"]))
+async def reviews_from_reply_menu(message: Message, state: FSMContext) -> None:
+    user, language = await save_user(message)
+    await safe_delete_message(message)
+    await show_reviews_screen(message, state, language)
+
+
+@router.callback_query(F.data == "client:language")
+async def choose_language(callback: CallbackQuery, state: FSMContext) -> None:
+    await save_user(callback)
+    await show_language_screen(callback.message, state)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("lang:"))
+async def set_language(callback: CallbackQuery, state: FSMContext) -> None:
+    language = callback.data.split(":", 1)[1]
+    await UserRepository(get_pool()).set_language(callback.from_user.id, language)
+    await delete_active_screen(callback.message, state)
+    sent = await callback.message.answer(msg(language, "welcome"), reply_markup=main_menu(language))
+    await remember_active_screen(state, callback.message.chat.id, [sent])
+    await callback.answer()
+
+
+@router.callback_query(F.data == "client:book")
+async def show_slots(callback: CallbackQuery, state: FSMContext) -> None:
+    user, language = await save_user(callback)
+    await show_slots_screen(callback.message, state, language)
     await callback.answer()
 
 
@@ -115,33 +229,29 @@ async def confirm_booking(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.message.answer(msg(language, "slot_taken"))
         await callback.answer()
         return
-    await state.clear()
+
+    await delete_active_screen(callback.message, state)
     pickup = booking["pickup_time"].strftime("%H:%M")
-    await callback.message.answer(msg(language, "booking_confirmed", pickup_time=pickup), reply_markup=main_menu(language))
+    sent = await callback.message.answer(msg(language, "booking_confirmed", pickup_time=pickup))
+    await remember_active_screen(state, callback.message.chat.id, [sent])
     admin_chat_id = config.admin_chat_id
     if admin_chat_id:
         await callback.bot.send_message(
             admin_chat_id,
-            f"Новая бронь #{booking['id']}\nКлиент: {callback.from_user.first_name} @{callback.from_user.username or '-'}\nTelegram ID: {callback.from_user.id}\nДата: {booking['booking_date']}\nВремя получения: {pickup}",
-            reply_markup=__import__("bot.keyboards.admin", fromlist=["admin_booking_keyboard"]).admin_booking_keyboard(booking["id"]),
+            f"Новая бронь #{booking['id']}\n"
+            f"Клиент: {callback.from_user.first_name} @{callback.from_user.username or '-'}\n"
+            f"Telegram ID: {callback.from_user.id}\n"
+            f"Дата: {booking['booking_date']}\n"
+            f"Время получения: {pickup}",
+            reply_markup=admin_booking_keyboard(booking["id"]),
         )
     await callback.answer()
 
 
 @router.callback_query(F.data == "client:my_bookings")
-async def my_bookings(callback: CallbackQuery) -> None:
+async def my_bookings(callback: CallbackQuery, state: FSMContext) -> None:
     user, language = await save_user(callback)
-    rows = await BookingRepository(get_pool()).list_active_for_user(callback.from_user.id)
-    if not rows:
-        await callback.message.answer("Активных броней нет.", reply_markup=main_menu(language))
-        await callback.answer()
-        return
-    for row in rows:
-        times = ", ".join(item.strftime("%H:%M") for item in row["slot_times"])
-        await callback.message.answer(
-            f"Бронь #{row['id']}\nСлоты: {times}\nВремя получения: {row['pickup_time'].strftime('%H:%M')}",
-            reply_markup=user_bookings_keyboard(row["id"], language),
-        )
+    await show_my_bookings_screen(callback.message, state, language, callback.from_user.id)
     await callback.answer()
 
 
@@ -158,14 +268,9 @@ async def cancel_booking(callback: CallbackQuery) -> None:
 
 
 @router.callback_query(F.data == "client:reviews")
-async def list_reviews(callback: CallbackQuery) -> None:
+async def list_reviews(callback: CallbackQuery, state: FSMContext) -> None:
     user, language = await save_user(callback)
-    rows = await ReviewRepository(get_pool()).list_recent(10)
-    if not rows:
-        await callback.message.answer("Отзывов пока нет.", reply_markup=main_menu(language))
-    else:
-        lines = [f"{row['first_name'] or 'Клиент'}: {row['text']}" for row in rows]
-        await callback.message.answer("Отзывы:\n" + "\n\n".join(lines), reply_markup=main_menu(language))
+    await show_reviews_screen(callback.message, state, language)
     await callback.answer()
 
 
